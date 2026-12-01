@@ -6,8 +6,10 @@ Etapas — cada uma só avalia as variantes aprovadas na anterior:
               original (3 originais já têm dead features: REAL-FM-5, REAL-FM-19, fame_dbms).
   3 ESTRUTURA features e cross-tree constraints acrescentadas/removidas (por nome / AST).
   4 DOMÍNIO   só variantes que acrescentaram features sem remover nenhuma.
-              Embedding SÓ das features acrescentadas vs. embedding do original; limiar
-              0,5 (artigo) + linha de base nula (original vs. features dos outros 29 modelos).
+              Embedding SÓ das features acrescentadas vs. embedding do original (cos_added).
+              Critério: cos_added > percentil 90 da linha de base nula (original vs. features
+              dos outros 29 modelos). O limiar 0,5 (s4_domain) e o rank (s4_rank) seguem no
+              CSV até decisão do grupo.
               Nomes codificados (_id_N, F1...) são sinalizados.
 
 Também calcula, para comparação com o artigo, o cosseno "estilo original" (lista inteira de
@@ -35,7 +37,11 @@ warnings.filterwarnings("ignore")
 
 OUT_DIR = PATHS["results"] / "funnel"
 CACHE_DIR = PATHS["cohere_v3"] / "cache"
-DOMAIN_THRESHOLD = 0.5
+DOMAIN_THRESHOLD = 0.5      # critério do artigo (lista inteira); não discrimina, mantido p/ comparação
+BASELINE_QUANTILE = 0.90    # critério novo da RQ4: cos_added > p90 da linha de base nula
+S3_CATEGORIES = {"copias": "copy", "so_acrescentou": "only_added", "so_removeu": "only_removed",
+                 "acresc_e_removeu": "added_and_removed", "duplicou": "duplicated",
+                 "reestruturou": "restructured"}
 CODED_NAME = re.compile(r"^(_?id_[\d_]+|F\d+|feature_?\d+)$", re.IGNORECASE)
 
 
@@ -125,7 +131,7 @@ def evaluate(llm: str, var_dir: Path, orig: dict) -> list[dict]:
             removed = [x for x in o["features"] if x not in set(fv)]
             r.update(n_features=len(fv), n_constraints=len(cv), n_relations=len(m.get_relations()),
                      features_string=" ".join(fv))
-            # 3 estrutura (registrada para todas as sintaticamente válidas; o resumo filtra pela etapa 2)
+            # 3 estrutura (registrada e resumida para todas as sintaticamente válidas)
             r.update(feat_added=len(added), feat_removed=len(removed),
                      ctc_added=len(cv - o["constraints"]), ctc_removed=len(o["constraints"] - cv),
                      added_features=";".join(added), removed_features=";".join(removed),
@@ -239,29 +245,44 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return (c - h, c + h)
 
 
-def summarize(df: pd.DataFrame) -> pd.DataFrame:
+def summarize(df: pd.DataFrame, base: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Resumo por LLM.
+
+    RQ3: as categorias de s3_change contam sobre TODAS as variantes sintaticamente válidas
+    (s3_change só existe para elas). rq4_denominador = válidas na lógica E só acrescentaram:
+    é o conjunto avaliado na etapa 4.
+    RQ4 (critério novo): cos_added > percentil 90 da linha de base nula (domain_baseline.csv).
+    """
+    p90 = base["cos"].quantile(BASELINE_QUANTILE) if base is not None else np.nan
     rows = []
     for llm, g in df.groupby("llm", sort=False):
         n = int(g["exists"].sum())
         s1 = int(g["s1_syntax"].eq(True).sum())
         s2 = int(g["s2_logic"].eq(True).sum())
-        oa = int((g["s2_logic"].eq(True) & g["s3_change"].eq("only_added")).sum())
+        den = g["s2_logic"].eq(True) & g["s3_change"].eq("only_added")
+        n_den = int(den.sum())
         s4 = int(g["s4_domain"].eq(1).sum()) if "s4_domain" in g else np.nan
+        if base is not None and "cos_added" in g:
+            p90_k = int((den & g["cos_added"].gt(p90)).sum())
+            p90_pct = round(100 * p90_k / n_den, 1) if n_den else np.nan
+        else:
+            p90_k = p90_pct = np.nan
         lo, hi = wilson(s1, n)
         rows.append({
             "llm": llm, "variantes": n,
             "s1_sintaxe": s1, "s1_%": round(100 * s1 / n, 1) if n else np.nan,
             "s1_IC95": f"[{100*lo:.1f}; {100*hi:.1f}]",
             "s2_logica": s2, "s2_%_das_s1": round(100 * s2 / s1, 1) if s1 else np.nan,
-            "copias": int(g["s3_change"].eq("copy").sum()),
-            "so_acrescentou": oa,
-            "so_removeu": int(g["s3_change"].eq("only_removed").sum()),
-            "acresc_e_removeu": int(g["s3_change"].eq("added_and_removed").sum()),
+            **{col: int(g["s3_change"].eq(cat).sum()) for col, cat in S3_CATEGORIES.items()},
+            "rq4_denominador": n_den,
             "feat_add_med": g.loc[g["s1_syntax"].eq(True), "feat_added"].mean().round(2),
             "feat_rem_med": g.loc[g["s1_syntax"].eq(True), "feat_removed"].mean().round(2),
             "ctc_add_med": g.loc[g["s1_syntax"].eq(True), "ctc_added"].mean().round(2),
             "ctc_rem_med": g.loc[g["s1_syntax"].eq(True), "ctc_removed"].mean().round(2),
             "s4_dominio": s4,
+            "s4_p90_limiar": round(p90, 3) if base is not None else np.nan,
+            "s4_acima_p90": p90_k,
+            "s4_acima_p90_%": p90_pct,
             "s4_rank1": int(g["s4_rank"].eq(1).sum()) if "s4_rank" in g else np.nan,
             "s4_rank1_sem_codificados": int((g["s4_rank"].eq(1) & g["coded_added"].eq(0)).sum()) if "s4_rank" in g else np.nan,
             "so_acresc_sem_codificados": int((g["s2_logic"].eq(True) & g["s3_change"].eq("only_added") & g["coded_added"].eq(0)).sum()),
@@ -300,16 +321,18 @@ def main(argv=None):
     df = pd.DataFrame(rows)
 
     model = env("COHERE_EMBED_MODEL", "embed-english-v3.0")
+    base = None
     if not args.no_domain and env("COHERE_API_KEY"):
         print(f"Etapa 4 com Cohere {model}...")
         df, base = domain(df, orig, model)
         base.to_csv(OUT_DIR / "domain_baseline.csv", index=False)
-        print(f"Linha de base nula: mediana={base['cos'].median():.3f} p95={base['cos'].quantile(.95):.3f}")
+        print(f"Linha de base nula: mediana={base['cos'].median():.3f} "
+              f"p90={base['cos'].quantile(BASELINE_QUANTILE):.3f} p95={base['cos'].quantile(.95):.3f}")
     else:
         print("Etapa 4 PULADA (sem COHERE_API_KEY ou --no-domain).")
 
     df.to_csv(OUT_DIR / "funnel_variants.csv", index=False)
-    summ = summarize(df)
+    summ = summarize(df, base)
     summ.to_csv(OUT_DIR / "funnel_summary.csv", index=False)
     tests = per_input_tests(df)
     tests.to_csv(OUT_DIR / "rq1_tests.csv", index=False)
