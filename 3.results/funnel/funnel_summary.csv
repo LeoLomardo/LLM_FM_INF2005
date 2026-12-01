@@ -1,4 +1,4 @@
-llm,variantes,s1_sintaxe,s1_%,s1_IC95,s2_logica,s2_%_das_s1,copias,so_acrescentou,so_removeu,acresc_e_removeu,duplicou,reestruturou,rq4_denominador,feat_add_med,feat_rem_med,ctc_add_med,ctc_rem_med,s4_dominio,s4_p90_limiar,s4_acima_p90,s4_acima_p90_%,s4_rank1,s4_rank1_sem_codificados,so_acresc_sem_codificados,cos_added_mediana,cos_full_mediana
-codex,150,136,90.7,[84.9; 94.4],110,80.9,28,45,19,35,8,1,37,4.34,8.69,0.04,1.43,10,0.407,20,54.1,25,23,30,0.417,0.96
-gemma2_9b,150,149,99.3,[96.3; 99.9],119,79.9,42,36,6,16,1,48,34,1.03,2.02,0.83,0.97,1,0.407,2,5.9,12,12,31,0.306,1.0
-gpt-4o-mini,150,150,100.0,[97.5; 100.0],122,81.3,0,113,2,35,0,0,101,8.81,0.91,2.32,0.37,36,0.407,66,65.3,58,54,83,0.457,0.947
+llm,variantes,s1_sintaxe,s1_%,s1_IC95,s2_logica,s2_%_das_s1,copias,so_acrescentou,so_removeu,acresc_e_removeu,duplicou,reestruturou,rq4_denominador,feat_add_med,feat_rem_med,ctc_add_med,ctc_rem_med,s4_original_ok,s4_excluded_coded,s4_n,s4_in_domain,s4_in_domain_%
+codex,150,136,90.7,[84.9; 94.4],110,80.9,28,45,19,35,8,1,37,4.34,8.69,0.04,1.43,37,2,35,32,91.4
+gemma2_9b,150,149,99.3,[96.3; 99.9],119,79.9,42,36,6,16,1,48,34,1.03,2.02,0.83,0.97,34,3,31,20,64.5
+gpt-4o-mini,150,150,100.0,[97.5; 100.0],122,81.3,0,113,2,35,0,0,101,8.81,0.91,2.32,0.37,101,13,88,73,83.0

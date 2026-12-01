@@ -5,12 +5,13 @@ Etapas — cada uma só avalia as variantes aprovadas na anterior:
   2 LÓGICA    modelo não vazio (>= 1 produto) e SEM dead features NOVAS em relação ao
               original (3 originais já têm dead features: REAL-FM-5, REAL-FM-19, fame_dbms).
   3 ESTRUTURA features e cross-tree constraints acrescentadas/removidas (por nome / AST).
-  4 DOMÍNIO   só variantes que acrescentaram features sem remover nenhuma.
-              Embedding SÓ das features acrescentadas vs. embedding do original (cos_added).
-              Critério: cos_added > percentil 90 da linha de base nula (original vs. features
-              dos outros 29 modelos). O limiar 0,5 (s4_domain) e o rank (s4_rank) seguem no
-              CSV até decisão do grupo.
-              Nomes codificados (_id_N, F1...) são sinalizados.
+  4 DOMÍNIO   rq4_denominador = lógica válida E só acrescentou features, EXCLUINDO as
+              variantes cujas features acrescentadas são todas codificadas (_id_N, F1...;
+              coded_added == feat_added): registradas em s4_excluded_coded.
+              cos_added = embedding SÓ das features acrescentadas vs. embedding do original.
+              Referência por variante: cosseno das mesmas features acrescentadas vs. cada um
+              dos 29 outros originais; s4_ref_p90 = numpy.quantile(.., 0.9) dessas 29.
+              s4_in_domain = cos_added > s4_ref_p90. Comparações em domain_reference.csv.
 
 Também calcula, para comparação com o artigo, o cosseno "estilo original" (lista inteira de
 features da variante vs. do original) para todas as variantes sintaticamente válidas.
@@ -18,6 +19,7 @@ features da variante vs. do original) para todas as variantes sintaticamente vá
 Uso:
     python -m replication.funnel                 # etapas 1-3 (+4 se COHERE_API_KEY definida)
     python -m replication.funnel --no-domain     # pula a etapa 4
+    python -m replication.funnel --cache-only    # etapa 4 só com o cache (para se faltar texto)
 Saída: 3.results/funnel/
 """
 from __future__ import annotations
@@ -37,8 +39,8 @@ warnings.filterwarnings("ignore")
 
 OUT_DIR = PATHS["results"] / "funnel"
 CACHE_DIR = PATHS["cohere_v3"] / "cache"
-DOMAIN_THRESHOLD = 0.5      # critério do artigo (lista inteira); não discrimina, mantido p/ comparação
-BASELINE_QUANTILE = 0.90    # critério novo da RQ4: cos_added > p90 da linha de base nula
+ORIGINAL_THRESHOLD = 0.5    # critério do artigo (cos_full_list >= 0,5), só para comparação
+REF_QUANTILE = 0.9          # s4_in_domain: cos_added > quantil 0,9 dos 29 outros originais
 S3_CATEGORIES = {"copias": "copy", "so_acrescentou": "only_added", "so_removeu": "only_removed",
                  "acresc_e_removeu": "added_and_removed", "duplicou": "duplicated",
                  "reestruturou": "restructured"}
@@ -179,8 +181,13 @@ def _cache_path(text: str, model: str) -> Path:
     return CACHE_DIR / f"{h}.npy"
 
 
-def embed_many(texts: list[str], model: str) -> dict[str, np.ndarray]:
-    """Embeddings com cache em disco; lotes de 96 (limite da API da Cohere)."""
+class MissingEmbedding(RuntimeError):
+    pass
+
+
+def embed_many(texts: list[str], model: str, cache_only: bool = False) -> dict[str, np.ndarray]:
+    """Embeddings com cache em disco; lotes de 96 (limite da API da Cohere).
+    cache_only: erro (sem chamar a API) se algum texto não estiver no cache."""
     from .config import get_cohere_client
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     out, todo = {}, []
@@ -190,6 +197,8 @@ def embed_many(texts: list[str], model: str) -> dict[str, np.ndarray]:
             out[t] = np.load(cp)
         else:
             todo.append(t)
+    if todo and cache_only:
+        raise MissingEmbedding(f"{len(todo)} texto(s) sem embedding no cache {CACHE_DIR}")
     if todo:
         co = get_cohere_client()
         for i in range(0, len(todo), 96):
@@ -205,33 +214,33 @@ def cos(a, b) -> float:
     return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
 
 
-def domain(df: pd.DataFrame, orig: dict, model: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+def domain(df: pd.DataFrame, orig: dict, model: str,
+           cache_only: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
     orig_str = {k: " ".join(v["features"]) for k, v in orig.items()}
-    sel = df["s2_logic"].eq(True) & df["s3_change"].eq("only_added")
+    den = df["s2_logic"].eq(True) & df["s3_change"].eq("only_added")
+    all_coded = den & df["coded_added"].eq(df["feat_added"])
+    df["s4_excluded_coded"] = np.where(den, all_coded, np.nan)
+    sel = den & ~all_coded
     added_str = df.loc[sel, "added_features"].str.replace(";", " ")
     texts = list(orig_str.values()) + added_str.tolist() + df["features_string"].dropna().tolist()
-    E = embed_many(texts, model)
+    E = embed_many(texts, model, cache_only=cache_only)
 
     # cosseno "estilo artigo": lista inteira da variante vs original (todas sintaticamente válidas)
     df["cos_full_list"] = [cos(E[fs], E[orig_str[i]]) if isinstance(fs, str) else np.nan
                            for fs, i in zip(df["features_string"], df["input"])]
-    # etapa 4: só features acrescentadas vs original
+    # etapa 4: features acrescentadas vs. o próprio original e vs. os 29 outros
     df["cos_added"] = np.nan
-    df.loc[sel, "cos_added"] = [cos(E[a], E[orig_str[i]]) for a, i in zip(added_str, df.loc[sel, "input"])]
-    df["s4_domain"] = np.where(sel, df["cos_added"] >= DOMAIN_THRESHOLD, np.nan)
-    # Medida robusta ao viés de tamanho (lista curta de acrescentadas vs. original longo):
-    # posição do próprio original entre os 30 originais por similaridade (1 = mais próximo).
-    df["s4_rank"] = np.nan
-    ranks = []
-    for a, i in zip(added_str, df.loc[sel, "input"]):
-        sims = {k: cos(E[a], E[v]) for k, v in orig_str.items()}
-        ranks.append(1 + sorted(sims.values(), reverse=True).index(sims[i]))
-    df.loc[sel, "s4_rank"] = ranks
-
-    # linha de base nula: original i vs. features do original j (j != i)
-    base = [{"input": i, "other": j, "cos": cos(E[orig_str[i]], E[orig_str[j]])}
-            for i in orig_str for j in orig_str if i != j]
-    return df, pd.DataFrame(base)
+    df["s4_ref_p90"] = np.nan
+    ref, cos_added, p90 = [], [], []
+    for (llm, i, it), a in zip(df.loc[sel, ["llm", "input", "iteration"]].itertuples(index=False), added_str):
+        cos_added.append(cos(E[a], E[orig_str[i]]))
+        others = [(j, cos(E[a], E[orig_str[j]])) for j in orig_str if j != i]
+        p90.append(float(np.quantile([c for _, c in others], REF_QUANTILE)))
+        ref += [{"llm": llm, "input": i, "iteration": it, "other": j, "cos": c} for j, c in others]
+    df.loc[sel, "cos_added"] = cos_added
+    df.loc[sel, "s4_ref_p90"] = p90
+    df["s4_in_domain"] = np.where(sel, df["cos_added"] > df["s4_ref_p90"], np.nan)
+    return df, pd.DataFrame(ref, columns=["llm", "input", "iteration", "other", "cos"])
 
 
 # ----------------------------------------------------------------------------- resumo
@@ -245,15 +254,16 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return (c - h, c + h)
 
 
-def summarize(df: pd.DataFrame, base: pd.DataFrame | None = None) -> pd.DataFrame:
+def summarize(df: pd.DataFrame) -> pd.DataFrame:
     """Resumo por LLM.
 
     RQ3: as categorias de s3_change contam sobre TODAS as variantes sintaticamente válidas
     (s3_change só existe para elas). rq4_denominador = válidas na lógica E só acrescentaram:
-    é o conjunto avaliado na etapa 4.
-    RQ4 (critério novo): cos_added > percentil 90 da linha de base nula (domain_baseline.csv).
+    é o conjunto de partida da etapa 4.
+    RQ4: s4_original_ok = cos_full_list >= 0,5 (critério do artigo) sobre rq4_denominador;
+    s4_n = rq4_denominador - s4_excluded_coded; s4_in_domain = cos_added > s4_ref_p90.
     """
-    p90 = base["cos"].quantile(BASELINE_QUANTILE) if base is not None else np.nan
+    has4 = "s4_in_domain" in df
     rows = []
     for llm, g in df.groupby("llm", sort=False):
         n = int(g["exists"].sum())
@@ -261,12 +271,14 @@ def summarize(df: pd.DataFrame, base: pd.DataFrame | None = None) -> pd.DataFram
         s2 = int(g["s2_logic"].eq(True).sum())
         den = g["s2_logic"].eq(True) & g["s3_change"].eq("only_added")
         n_den = int(den.sum())
-        s4 = int(g["s4_domain"].eq(1).sum()) if "s4_domain" in g else np.nan
-        if base is not None and "cos_added" in g:
-            p90_k = int((den & g["cos_added"].gt(p90)).sum())
-            p90_pct = round(100 * p90_k / n_den, 1) if n_den else np.nan
+        if has4:
+            ok = int((den & g["cos_full_list"].ge(ORIGINAL_THRESHOLD)).sum())
+            exc = int(g["s4_excluded_coded"].eq(1).sum())
+            n4 = int(g["s4_in_domain"].notna().sum())
+            ind = int(g["s4_in_domain"].eq(1).sum())
+            ind_pct = round(100 * ind / n4, 1) if n4 else np.nan
         else:
-            p90_k = p90_pct = np.nan
+            ok = exc = n4 = ind = ind_pct = np.nan
         lo, hi = wilson(s1, n)
         rows.append({
             "llm": llm, "variantes": n,
@@ -279,15 +291,11 @@ def summarize(df: pd.DataFrame, base: pd.DataFrame | None = None) -> pd.DataFram
             "feat_rem_med": g.loc[g["s1_syntax"].eq(True), "feat_removed"].mean().round(2),
             "ctc_add_med": g.loc[g["s1_syntax"].eq(True), "ctc_added"].mean().round(2),
             "ctc_rem_med": g.loc[g["s1_syntax"].eq(True), "ctc_removed"].mean().round(2),
-            "s4_dominio": s4,
-            "s4_p90_limiar": round(p90, 3) if base is not None else np.nan,
-            "s4_acima_p90": p90_k,
-            "s4_acima_p90_%": p90_pct,
-            "s4_rank1": int(g["s4_rank"].eq(1).sum()) if "s4_rank" in g else np.nan,
-            "s4_rank1_sem_codificados": int((g["s4_rank"].eq(1) & g["coded_added"].eq(0)).sum()) if "s4_rank" in g else np.nan,
-            "so_acresc_sem_codificados": int((g["s2_logic"].eq(True) & g["s3_change"].eq("only_added") & g["coded_added"].eq(0)).sum()),
-            "cos_added_mediana": g["cos_added"].median().round(3) if "cos_added" in g else np.nan,
-            "cos_full_mediana": g["cos_full_list"].median().round(3) if "cos_full_list" in g else np.nan,
+            "s4_original_ok": ok,
+            "s4_excluded_coded": exc,
+            "s4_n": n4,
+            "s4_in_domain": ind,
+            "s4_in_domain_%": ind_pct,
         })
     return pd.DataFrame(rows)
 
@@ -309,6 +317,8 @@ def per_input_tests(df: pd.DataFrame) -> pd.DataFrame:
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-domain", action="store_true")
+    ap.add_argument("--cache-only", action="store_true",
+                    help="etapa 4 só com embeddings do cache; para se faltar algum texto")
     args = ap.parse_args(argv)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -321,18 +331,16 @@ def main(argv=None):
     df = pd.DataFrame(rows)
 
     model = env("COHERE_EMBED_MODEL", "embed-english-v3.0")
-    base = None
     if not args.no_domain and env("COHERE_API_KEY"):
-        print(f"Etapa 4 com Cohere {model}...")
-        df, base = domain(df, orig, model)
-        base.to_csv(OUT_DIR / "domain_baseline.csv", index=False)
-        print(f"Linha de base nula: mediana={base['cos'].median():.3f} "
-              f"p90={base['cos'].quantile(BASELINE_QUANTILE):.3f} p95={base['cos'].quantile(.95):.3f}")
+        print(f"Etapa 4 com Cohere {model}{' (só cache)' if args.cache_only else ''}...")
+        df, ref = domain(df, orig, model, cache_only=args.cache_only)
+        ref.to_csv(OUT_DIR / "domain_reference.csv", index=False)
+        print(f"Referência: {len(ref)} comparações ({len(ref) // 29} variantes x 29 outros originais)")
     else:
         print("Etapa 4 PULADA (sem COHERE_API_KEY ou --no-domain).")
 
     df.to_csv(OUT_DIR / "funnel_variants.csv", index=False)
-    summ = summarize(df, base)
+    summ = summarize(df)
     summ.to_csv(OUT_DIR / "funnel_summary.csv", index=False)
     tests = per_input_tests(df)
     tests.to_csv(OUT_DIR / "rq1_tests.csv", index=False)
