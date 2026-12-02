@@ -1,14 +1,124 @@
 \section{Resultados}
 \label{sec:resultados}
 
+A \cref{tab:funil} resume o funil para os três LLMs e a \cref{fig:funil} mostra quantas variantes sobrevivem a cada etapa. As 300 variantes da replicação foram geradas em 26--27/11/2026 com \texttt{gpt-4o-mini-2024-07-18} (API da OpenAI) e \texttt{gemma2:9b} (Ollama); nenhuma resposta veio vazia ou truncada. As 150 variantes do Codex passam pelo mesmo funil, como referência.
+
+\begin{table}[t]
+  \caption{Variantes que passam em cada etapa do funil, por LLM.}
+  \label{tab:funil}
+  \small\setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lrrr}
+    \toprule
+    Etapa & Codex & Gemma & GPT \\
+    \midrule
+    Geradas & 150 & 150 & 150 \\
+    1 Sintaxe & 136 & 149 & 150 \\
+    \quad \% & 90,7 & 99,3 & 100 \\
+    \quad IC 95\% & 84,9--94,4 & 96,3--99,9 & 97,5--100 \\
+    2 Lógica & 110 & 119 & 122 \\
+    \quad \% das válidas & 80,9 & 79,9 & 81,3 \\
+    3 Só acrescentaram & 37 & 34 & 101 \\
+    \quad sem as só codificadas & 35 & 31 & 88 \\
+    4 Domínio & 32 & 20 & 73 \\
+    \quad \% da etapa 3 & 91,4 & 64,5 & 83,0 \\
+    \midrule
+    Final / geradas & 21,3\% & 13,3\% & 48,7\% \\
+    \bottomrule
+  \end{tabular}\\[2pt]
+  \footnotesize Gemma: \texttt{gemma2:9b}; GPT: \texttt{gpt-4o-mini}. IC de Wilson.
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{funnel.pdf}
+  \caption{Variantes que sobrevivem a cada etapa do funil, por LLM.}
+  \label{fig:funil}
+\end{figure}
+
 \subsection{RQ1: validade sintática}
-\todo{tabela: válidas por LLM (Codex, API, local).}
+Os dois LLMs atuais superam a taxa do Codex: o \texttt{gpt-4o-mini} gerou 150 de 150 variantes válidas e o \texttt{gemma2:9b}, 149 de 150. Todos os 15 erros, dos três LLMs, são do mesmo tipo: relação sem tipo, que o \flamapy{} lê como \texttt{Other}. Os erros também se concentram em poucos modelos de entrada: os 14 do Codex estão em 5 modelos, 10 deles em \texttt{aircraft\_fm} e \texttt{REAL-FM-2}, que os LLMs atuais estenderam sem erro; o único erro do \texttt{gemma2:9b} está em \texttt{REAL-FM-14}.
+
+Pareando as taxas por modelo de entrada ($n=30$), o teste de Wilcoxon não encontra diferença significativa entre nenhum par (Codex vs.\ \texttt{gpt-4o-mini}: $p=0{,}121$; Codex vs.\ \texttt{gemma2:9b}: $p=0{,}215$; \texttt{gemma2:9b} vs.\ \texttt{gpt-4o-mini}: $p=0{,}728$). Como os erros do Codex estão em poucos modelos, a maioria dos pares empata em 5 de 5.
+
+\paragraph{Resposta à RQ1.} Sim: os dois LLMs mantêm e superam numericamente os $\approx$90\% do Codex, mas a diferença não é estatisticamente significativa. Como mostrou a reprodução (\cref{sec:reproducao}), ser válida não garante que a variante estendeu o modelo; isso é avaliado nas etapas seguintes.
 
 \subsection{RQ2: consistência lógica}
-\todo{}
+Consideramos uma variante logicamente consistente quando ela tem ao menos um produto e não cria dead features novas. Três modelos originais (\texttt{REAL-FM-5}, \texttt{REAL-FM-19} e \texttt{fame\_dbms\_fm}) já têm dead features, que não são atribuídas ao LLM. As taxas são quase iguais: 80,9\% (Codex), 79,9\% (\texttt{gemma2:9b}) e 81,3\% (\texttt{gpt-4o-mini}) das variantes sintaticamente válidas. As causas das falhas, porém, mudam bastante (\cref{tab:logica}).
+
+\begin{table}[t]
+  \caption{Causas de falha na etapa de lógica.}
+  \label{tab:logica}
+  \small\setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lrrr}
+    \toprule
+    Causa & Codex & Gemma & GPT \\
+    \midrule
+    Dead features novas & 17 & 3 & 5 \\
+    Modelo sem produto (vazio) & 7 & 1 & 2 \\
+    Nome inexistente em restrição & 2 & 26 & 21 \\
+    \midrule
+    Total & 26 & 30 & 28 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+No Codex predominam as dead features novas, coerentes com a duplicação de features observada na reprodução. Nos LLMs atuais, a falha típica é uma cross-tree constraint que cita um nome que não é feature da árvore. O parser aceita essas restrições, mas a tradução para SAT não. No \texttt{gemma2:9b}, 19 das 26 falhas usam palavras em linguagem natural como se fossem operadores (\texttt{implies}, \texttt{includes}, \texttt{affects}, \texttt{influences}). No \texttt{gpt-4o-mini}, as restrições citam features que o modelo não declarou ou removeu, como \texttt{hd80gb} nas 5 variantes de \texttt{DELL-LAPTOP-NOTEBOOK-FM}. As falhas também se concentram: todas as 5 variantes do \texttt{gemma2:9b} para \texttt{REAL-FM-2}, \texttt{REAL-FM-8} e \texttt{REAL-FM-9} falham, assim como as 5 do \texttt{gpt-4o-mini} para \texttt{DELL-LAPTOP-NOTEBOOK-FM} e \texttt{REAL-FM-5}.
+
+\paragraph{Resposta à RQ2.} Cerca de 80\% das variantes válidas são logicamente consistentes nos três LLMs. Os LLMs atuais erram menos na árvore (poucas dead features), mas escrevem cross-tree constraints que o parser aceita e o modelo lógico não, um erro que só a validação sintática não detecta.
 
 \subsection{RQ3: mudanças estruturais}
-\todo{}
+A \cref{tab:estrutura} classifica as variantes sintaticamente válidas pelo que mudou em relação ao original e a \cref{fig:rq3} mostra as features acrescentadas e removidas por variante.
+
+\begin{table}[t]
+  \caption{Mudança em relação ao modelo original (variantes sintaticamente válidas).}
+  \label{tab:estrutura}
+  \small\setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lrrr}
+    \toprule
+    & Codex & Gemma & GPT \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Número de variantes}} \\
+    Cópia idêntica & 28 & 42 & 0 \\
+    Mesmas features, outra árvore\textsuperscript{*} & 9 & 49 & 0 \\
+    Só acrescentou features & 45 & 36 & 113 \\
+    Só removeu features & 19 & 6 & 2 \\
+    Acrescentou e removeu & 35 & 16 & 35 \\
+    \midrule
+    \multicolumn{4}{l}{\emph{Média por variante}} \\
+    Features acrescentadas & 4,34 & 1,03 & 8,81 \\
+    Features removidas & 8,69 & 2,02 & 0,91 \\
+    Restrições acrescentadas & 0,04 & 0,83 & 2,32 \\
+    Restrições removidas & 1,43 & 0,97 & 0,37 \\
+    \bottomrule
+  \end{tabular}\\[2pt]
+  \footnotesize\textsuperscript{*}Feature duplicada (Codex: 8; \texttt{gemma2:9b}: 1) ou relações reorganizadas.
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=.8\textwidth]{rq3_added_removed.pdf}
+  \caption{Features acrescentadas versus removidas por variante sintaticamente válida.}
+  \label{fig:rq3}
+\end{figure*}
+
+Os três LLMs se comportam de formas distintas. O \texttt{gpt-4o-mini} faz o que o prompt pede: 113 de 150 variantes só acrescentam features (8,8 em média), nenhuma é cópia e 70\% mexem nas cross-tree constraints. O \texttt{gemma2:9b} quase não estende: 91 de 149 variantes mantêm o mesmo conjunto de features (42 cópias e 49 com a árvore alterada), e a média é de 1 feature acrescentada. As 48 reorganizações sem mudança de nomes se concentram em poucos modelos (todas as 5 variantes de \texttt{REAL-FM-2}, \texttt{-5}, \texttt{-6}, \texttt{-7} e \texttt{-18}). O Codex remove, em média, o dobro do que acrescenta (8,7 contra 4,3), o que confirma a observação do artigo de que algumas variantes perdem features. Quanto às cross-tree constraints, o Codex praticamente não as acrescenta (0,04 por variante), também como no artigo, mas remove 1,4 em média.
+
+Há casos extremos: uma variante do \texttt{gemma2:9b} para \texttt{REAL-FM-4} remove 250 features, e duas do Codex para o mesmo modelo removem 107. Parte das features acrescentadas tem nomes codificados (\texttt{\_id\_N}, \texttt{F1}), sem significado: isso ocorre em 16 variantes do Codex, 5 do \texttt{gemma2:9b} e 24 do \texttt{gpt-4o-mini}.
+
+\paragraph{Resposta à RQ3.} Só o \texttt{gpt-4o-mini} estende o modelo de forma consistente, acrescentando features e restrições e removendo pouco. O \texttt{gemma2:9b} tende a devolver o modelo sem extensão, e o Codex troca features em vez de só acrescentar.
 
 \subsection{RQ4: coerência de domínio}
-\todo{}
+A etapa 4 parte das variantes logicamente consistentes que só acrescentaram features (37, 34 e 101) e exclui aquelas em que todas as features acrescentadas têm nomes codificados (2, 3 e 13), que não carregam domínio. Para cada variante, comparamos o embedding das features \emph{acrescentadas} com o do modelo original e com o de cada um dos outros 29 modelos. A variante fica no domínio quando a similaridade com o próprio original supera o percentil 90 das similaridades com os outros 29. \todo{a \cref{sec:replicacao} ainda descreve o critério como cosseno $\geq 0{,}5$; alinhar com o critério implementado no funil.}
+
+O critério absoluto do artigo não separa as variantes: aplicado como no original (lista completa de features da variante contra a do original), todas as variantes sintaticamente válidas dos três LLMs ficam acima de 0,5, com medianas de 0,96 (Codex), 1,00 (\texttt{gemma2:9b}) e 0,95 (\texttt{gpt-4o-mini}). Aplicado só às features acrescentadas, o limiar de 0,5 é atingido por apenas 10 de 35, 0 de 31 e 24 de 88 variantes, embora a similaridade com o próprio original supere a dos outros domínios na maioria delas. Ou seja, um limiar absoluto depende da escala do modelo de embeddings, e por isso usamos a referência relativa.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{rq4_domain.pdf}
+  \caption{Similaridade das features acrescentadas com o modelo original menos o percentil 90 da similaridade com os 29 outros modelos. Valores positivos: no domínio.}
+  \label{fig:rq4}
+\end{figure}
+
+Com esse critério (\cref{fig:rq4}), ficam no domínio 32 de 35 variantes do Codex (91,4\%), 73 de 88 do \texttt{gpt-4o-mini} (83,0\%) e 20 de 31 do \texttt{gemma2:9b} (64,5\%). As medianas da similaridade das features acrescentadas com o original são 0,42, 0,43 e 0,30, contra percentis 90 de referência de 0,29, 0,35 e 0,26, respectivamente.
+
+\paragraph{Resposta à RQ4.} Entre as variantes que chegam a esta etapa, a maioria mantém o domínio: 91\% no Codex e 83\% no \texttt{gpt-4o-mini}, contra 65\% no \texttt{gemma2:9b}. Os percentuais, porém, valem sobre bases muito diferentes. Considerando todas as 150 variantes geradas, só 21,3\% das do Codex e 13,3\% das do \texttt{gemma2:9b} terminam o funil, contra 48,7\% das do \texttt{gpt-4o-mini} (\cref{tab:funil}).
